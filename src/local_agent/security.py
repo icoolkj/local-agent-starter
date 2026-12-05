@@ -4,6 +4,10 @@ import re
 def confined_path(root: Path, relative: str) -> Path:
     if not isinstance(relative,str) or not relative or '\x00' in relative:
         raise ValueError('path must be a non-empty relative path')
+    # Normalise the root first: on macOS /var is a symlink to /private/var, so
+    # comparing a resolved child against an unresolved root wrongly reports
+    # "outside the allowed workspace" (breaks every write under /var/folders).
+    root=Path(root).resolve()
     p=(root/relative).resolve()
     if p != root and root not in p.parents:
         raise ValueError('path is outside the allowed workspace')
