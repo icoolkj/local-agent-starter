@@ -1,12 +1,26 @@
+# 环境与密钥
 .env
+.env.local
 .venv/
+
+# Python
 __pycache__/
 *.py[cod]
-.DS_Store
+*.egg-info/
+.pytest_cache/
+build/
+dist/
 
-# 运行时产物
+# 系统与编辑器
+.DS_Store
+.idea/
+.vscode/
+
+# Agent 本地状态（记忆、会话、缓存）
+.workbuddy-ai/
 data/*.sqlite3*
 logs/*.jsonl
+logs/*.log
 workspace/runs/
 
 # 本地技能包（如需分发请改用 Release 附件）
