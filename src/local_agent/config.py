@@ -19,5 +19,6 @@ def get_config():
       'audit':Path(os.getenv('AGENT_AUDIT_LOG','./logs/audit.jsonl')).resolve(),
       'max_tool_rounds':int(os.getenv('AGENT_MAX_TOOL_ROUNDS','5')),'timeout':int(os.getenv('AGENT_TIMEOUT_SECONDS','60')),
       'max_workers':int(os.getenv('AGENT_MAX_WORKERS','3')),
+      'confirm_extra_tools':os.getenv('AGENT_CONFIRM_EXTRA_TOOLS','0') == '1',
       'enable_extra_tools':os.getenv('AGENT_ENABLE_EXTRA_TOOLS','0') == '1'
     }

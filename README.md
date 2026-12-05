@@ -4,12 +4,13 @@
 
 改编自 Manus 技能库里的 `local-agent-starter`，按这台 Mac 的实际情况改过：模型选项、扩展工具、工作流、定时、记忆、沙箱加固、测试和文档。**不含模型权重**，也不在 Mac 本地部署任何大模型。
 
-**版本：v0.2.0**（2026-12-05）——三层一起补：编排层（工作流）、基础设施层（launchd 定时 + 跨会话记忆）、沙箱层（低权限账户）。
+**版本：v0.2.1**（2026-12-05）——v0.2.0 三层已补齐；v0.2.1 采纳参考包 `agent-three-layers-reference.zip` 里的依赖派发、任务状态机、人工确认门。
 
 ## 组件
 
 - **Agent 编排**：`src/local_agent/agent.py`，管理模型请求、工具调用循环、上下文和会话。
-- **工作流**：`src/local_agent/workflow.py`，按计划并行派活、逐项校验、失败返工（最多 3 次），报告写进 `workspace/runs/`。
+- **工作流**：`src/local_agent/workflow.py`，按计划分波次并行派活（`depends_on`）、逐项校验、失败返工（最多 3 次），报告写进 `workspace/runs/`；运行状态写进 SQLite 状态机（`task_state.py`），`--status <run-id>` 可查。
+- **人工确认门**：`src/local_agent/approval.py`，交互模式下调扩展工具前先问你，点头才执行。
 - **记忆**：`src/local_agent/memory.py`，读/追加 `workspace/MEMORY.md`。
 - **API 适配**：`src/local_agent/api.py`，兼容常见 `/v1/chat/completions` 形式；不同提供商的请求格式可能需要改适配器。
 - **技能加载**：从 `skills/` 读取 `SKILL.md` 元数据并做简单关键词匹配；具体技能建议分次加入，避免一次塞入过多内容。
@@ -103,6 +104,7 @@ tests/             自检（桩 API 服务器，不用真实模型）
 macos/             launchd 定时、低权限账户脚本
 examples/          工作流计划示例
 local-agent-skills-bundle.zip   Manus 技能资料包（setup.sh 解压用）
+agent-three-layers-reference.zip   三层业务逻辑参考实现（v0.2.1 采纳来源）
 ```
 
 这只是底座模板，不包含模型权重、浏览器自动化、MCP 服务或云端集成。

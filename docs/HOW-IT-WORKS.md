@@ -2,7 +2,7 @@
 
 > 写给想"搞清楚内部工作、能力边界"的人。本文分两部分：**观察到的事实**（有文件、代码或实测佐证）和**推断**（标明了"推断"二字）。Meta 的模型权重、 serving 细节和 Manus 的服务端实现不在本文的证据范围内——这两家都不公开，本文不编。
 
-> 版本：v0.2.0（2026-12-05）——编排层（工作流）、基础设施层（launchd 定时 + 跨会话记忆）、沙箱层（低权限账户）已补齐，见 §1、§4、§5、§8。
+> 版本：v0.2.1（2026-12-05）——v0.2.0 三层已补齐；v0.2.1 采纳了 `agent-three-layers-reference.zip` 里的依赖派发、任务状态机、人工确认门（见 §1、§4、§5、§8）。它的连接器注册表和 SQLite 记忆没采用：前者目前没有已注册的连接器，后者不如 Markdown 记忆方便手写；调度器接口也没采用——本地已经是真的 launchd，不是接口。
 
 ## 0. 一句话
 
@@ -20,12 +20,13 @@ Muse、Manus 和这套本地 Agent 做的是**同一件事**：
 |---|---|---|---|
 | 脑子（模型） | Meta 托管的模型，Muse Spark | Manus 云端多模型 | 你 `.env` 里配的 OpenAI 兼容接口（Colab vLLM 或商业 API） |
 | 接任务 | 聊天、邮件、定时任务、设备消息 | 网页 / App 里提交任务 | 命令行 `--message`、交互输入、`--workflow` 计划文件 |
-| 规划 | 模型自己拆解；复杂任务派子代理并行做 | `workflow-composer`：`workflow/run` 编排多个子代理；`agent()` 扇出 | 工作流：`--workflow` 按计划并行派活、逐项校验、失败返工（最多 3 次）；单任务仍是每轮调工具、最多 5 轮 |
+| 规划 | 模型自己拆解；复杂任务派子代理并行做 | `workflow-composer`：`workflow/run` 编排多个子代理；`agent()` 扇出 | 工作流：`--workflow` 按计划分波次并行派活（`depends_on` 依赖）、逐项校验、失败返工（最多 3 次）；单任务仍是每轮调工具、最多 5 轮 |
 | 工具箱 | 浏览器、终端、文件、连接器（Gmail/Drive/日历…）、图片/视频/语音生成 | MCP 服务器：`workflow`、`webdev-mcp`、`triggers` 等；沙箱里跑代码、浏览网页、处理文件 | 默认 3 个只读工具；可选扩展 3 个（shell/写文件/联网，默认关闭） |
 | 沙箱 | Meta 云虚拟机隔离 | Manus 云沙箱 | 工作区隔离 + shell 白名单 + 审计；可选低权限账户跑（`macos/create-agent-user.sh`） |
 | 技能 | 技能文档（SKILL.md）+ 连接器；技能是"怎么做"的文字，不是代码 | 技能包就是 SKILL.md + 参考资料 + 脚本；同样只是文字指导，工具调用要由平台提供 | `skills/*/SKILL.md`，关键词匹配后把文字塞进系统提示词（上限 2 个技能，各截 12000 字） |
 | 记忆 | `MEMORY.md` + 每日笔记 + 长期记忆库；跨会话保留 | 会话 + 任务状态由平台保存 | `workspace/MEMORY.md`：长期要点手写 + 每次成功运行自动追加记录，下次自动读进提示词；会话仍存 SQLite |
 | 定时 / 触发 | cron + hooks（每 10 分钟查补货就是 hook） | ScheduleTask（定时）+ Triggers（事件触发） | macOS launchd：`macos/install-schedule.sh` 装定时任务；只有定时，没有事件触发 |
+| 任务状态 | 平台保存任务状态与执行记录 | 平台保存任务状态 | SQLite 状态机（`task_state.py`）：queued → planned → running → verifying → rework → completed/failed，非法流转拒绝，每次流转记事件；`--status <run-id>` 可查 |
 | 审计 | 每次工具调用都有记录；敏感信息不进日志 | 任务执行记录在平台侧 | `logs/audit.jsonl`：每次请求与工具调用都记一行 |
 | 运行位置 | Meta 的云虚拟机 + 浏览器 | Manus 云沙箱 | 你的 Mac Mini 本机 |
 
@@ -69,7 +70,9 @@ Muse、Manus 和这套本地 Agent 做的是**同一件事**：
 | 文件 | 作用 |
 |---|---|
 | `src/local_agent/agent.py` | 循环本体：发请求、调工具、记会话、读写记忆 |
-| `src/local_agent/workflow.py` | 工作流：按计划并行派活、逐项校验、失败返工（最多 3 次），报告写进 `workspace/runs/` |
+| `src/local_agent/workflow.py` | 工作流：按计划分波次并行派活（`depends_on`）、逐项校验、失败返工（最多 3 次），报告写进 `workspace/runs/` |
+| `src/local_agent/task_state.py` | 任务状态机：工作流运行状态持久化 + 流转事件 |
+| `src/local_agent/approval.py` | 人工确认门：扩展工具执行前的批准记录 |
 | `src/local_agent/memory.py` | 跨会话记忆：读/追加 `workspace/MEMORY.md` |
 | `src/local_agent/api.py` | 调 OpenAI 兼容 `/v1/chat/completions`，只用标准库 urllib |
 | `src/local_agent/config.py` | 读 `.env`，拼配置 |
@@ -94,7 +97,9 @@ Muse、Manus 和这套本地 Agent 做的是**同一件事**：
 - 问工作区里有什么、读文件回答问题（默认 3 个只读工具）。
 - 开扩展后：跑白名单里的只读 shell 命令（`ls`、`git status` 等）、在工作区内写文件、抓公开网页。
 - 挂你自己的技能：把 SKILL.md 放进 `skills/`，关键词命中就自动加载。
-- 工作流：`--workflow` 按计划并行派活、逐项校验、失败返工（最多 3 次），报告写进 `workspace/runs/`。
+- 工作流：`--workflow` 按计划分波次并行派活（`depends_on`）、逐项校验、失败返工（最多 3 次），报告写进 `workspace/runs/`；依赖项未通过时依赖它的项不跑、标未通过；环依赖在读计划时就拒绝。
+- 任务状态：每次工作流的状态流转都写进 SQLite，非法流转直接报错；`--status <run-id>` 可查。
+- 人工确认门：交互模式下调扩展工具前先问你，点头才执行；拒绝会记进审计日志。
 - 定时：`macos/install-schedule.sh` 装 launchd 定时任务。
 - 记忆：`workspace/MEMORY.md` 跨会话保留，长期要点手写、运行记录自动追加。
 - 每次调用都有审计日志，会话存在 SQLite 里。
@@ -138,7 +143,7 @@ Muse、Manus 和这套本地 Agent 做的是**同一件事**：
 
 1. **先跑通**：`setup.sh` → 填 `.env` → `python -m local_agent --message "列出工作区中的文件"` → `python3 tests/test_loop.py`。✓ 已实现
 2. **开扩展工具**：读 `docs/EXTENSIONS.md`，`AGENT_ENABLE_EXTRA_TOOLS=1`，先用 `ls` / `git status` 这类小命令试。✓ 已实现
-3. **工作流**：`--workflow` 并行派活 + 逐项校验 + 返工，见 `docs/WORKFLOW.md`。✓ 已实现（v0.2.0）
+3. **工作流**：`--workflow` 并行派活 + 逐项校验 + 返工，见 `docs/WORKFLOW.md`。✓ 已实现（v0.2.0；v0.2.1 加了 `depends_on` + 状态机）
 4. **定时**：launchd，见 `docs/SCHEDULING.md`。✓ 已实现（v0.2.0）
 5. **记忆**：`workspace/MEMORY.md`，见 `docs/MEMORY.md`。✓ 已实现（v0.2.0）
 6. **接你自己的技能**：把 `ai-creative-studio-pro` 里已验证的流程（ffmpeg 剪辑、TTS 配音、Colab 部署）包成真实工具，而不是只读 SKILL.md 文字。

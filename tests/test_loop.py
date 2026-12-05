@@ -17,9 +17,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 
 from local_agent.agent import run  # noqa: E402
+from local_agent.approval import ApprovalGate  # noqa: E402
 from local_agent.memory import append_run_summary, load_memory  # noqa: E402
 from local_agent.security import check_shell_command, check_write_path, confined_path  # noqa: E402
 from local_agent.skills import load_skills, select_skills  # noqa: E402
+from local_agent.task_state import Status, TaskState  # noqa: E402
 from local_agent.tools import dispatch  # noqa: E402
 from local_agent.workflow import load_plan, run_plan, verify_result  # noqa: E402
 import local_agent.tools_extra as tools_extra  # noqa: E402
@@ -243,9 +245,12 @@ def main():
         ]}
         plan_path = Path(tmp) / 'plan.json'
         plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding='utf-8')
+        # Wave structure: the whole batch's agent runs come first, then the
+        # batch is verified, then failures are reworked.
         server, url = start_stub([
-            choice(final_msg('A done')), verify_json(True, '提到了 A'),
-            choice(final_msg('B done')), verify_json(False, '提到了 B'),
+            choice(final_msg('A done')),
+            choice(final_msg('B done')),
+            verify_json(True, '提到了 A'), verify_json(False, '提到了 B'),
             choice(final_msg('B done, mentions B')), verify_json(True, '提到了 B'),
         ])
         try:
@@ -299,6 +304,125 @@ def main():
             check(f'bash -n passes: {sh.name}', proc.returncode == 0, proc.stderr)
         example_plan = load_plan(root / 'examples' / 'workflow-plan.json')
         check('example workflow plan loads', len(example_plan['items']) == 3, str(example_plan))
+
+        # --- Test 10: workflow depends_on (success) -------------------------
+        dep_plan = {'name': 'dep-plan', 'items': [
+            {'id': 'A', 'task': 'do A', 'checks': ['x']},
+            {'id': 'B', 'task': 'do B after A', 'checks': ['x'], 'depends_on': ['A']},
+        ]}
+        dep_path = Path(tmp) / 'dep-plan.json'
+        dep_path.write_text(json.dumps(dep_plan, ensure_ascii=False), encoding='utf-8')
+        server, url = start_stub([
+            choice(final_msg('A done')), verify_json(True),
+            choice(final_msg('B done')), verify_json(True),
+        ])
+        try:
+            cfg = make_cfg(tmp, url)
+            cfg['max_workers'] = 2
+            _, report = run_plan(str(dep_path), cfg)
+            check('depends_on: B runs after A passes',
+                  report['passed'] == 2 and report['status'] == 'completed', str(report))
+            by_id = {r['id']: r for r in report['items']}
+            check('depends_on recorded in report', by_id['B']['depends_on'] == ['A'], str(by_id['B']))
+            check('workflow run status is COMPLETED in the state store',
+                  TaskState(cfg['db']).status(report['run_id']) == Status.COMPLETED)
+        finally:
+            server.shutdown()
+
+        # --- Test 11: workflow dependency failure blocks dependents ---------
+        server, url = start_stub([
+            choice(final_msg('A done')), verify_json(False),
+            choice(final_msg('A retry')), verify_json(False),
+            choice(final_msg('A retry 2')), verify_json(False),
+        ])
+        try:
+            cfg = make_cfg(tmp, url)
+            cfg['max_workers'] = 1
+            _, report = run_plan(str(dep_path), cfg)
+            by_id = {r['id']: r for r in report['items']}
+            check('failed dependency blocks the dependent item',
+                  by_id['A']['status'] == 'blocked' and by_id['A']['attempts'] == 3
+                  and by_id['B']['status'] == 'blocked' and by_id['B']['attempts'] == 0,
+                  str(report))
+            check('dependent item never ran (only A was called)',
+                  StubHandler.calls == 6, str(StubHandler.calls))
+            check('blocked reason names the dependency',
+                  any('dependency failed' in f for f in by_id['B']['failures']), str(by_id['B']))
+        finally:
+            server.shutdown()
+
+        # --- Test 12: dependency cycle rejected at load ----------------------
+        cyc_path = Path(tmp) / 'cyc-plan.json'
+        cyc_path.write_text(json.dumps({'name': 'cyc', 'items': [
+            {'id': 'A', 'task': 'a', 'depends_on': ['B']},
+            {'id': 'B', 'task': 'b', 'depends_on': ['A']},
+        ]}), encoding='utf-8')
+        try:
+            load_plan(str(cyc_path))
+            raise AssertionError('cycle not detected')
+        except ValueError:
+            check('dependency cycle rejected at load', True)
+
+        # --- Test 13: task state machine --------------------------------------
+        ts = TaskState(Path(tmp) / 'data' / 'state.sqlite3')
+        rid = ts.create('run-x', 'test run')
+        check('state starts queued', ts.status('run-x') == Status.QUEUED)
+        try:
+            ts.transition('run-x', Status.COMPLETED)
+            raise AssertionError('illegal transition allowed')
+        except ValueError:
+            check('illegal transition rejected', True)
+        ts.transition('run-x', Status.PLANNED)
+        ts.transition('run-x', Status.RUNNING)
+        ts.transition('run-x', Status.VERIFYING)
+        ts.transition('run-x', Status.REWORK)
+        ts.transition('run-x', Status.RUNNING)
+        ts.transition('run-x', Status.VERIFYING)
+        ts.transition('run-x', Status.COMPLETED)
+        check('state machine reaches COMPLETED',
+              ts.status('run-x') == Status.COMPLETED
+              and len(ts.events('run-x')) == 7, str(ts.events('run-x')))
+
+        # --- Test 14: symlink escape blocked ----------------------------------
+        outside = Path(tmp) / 'outside.txt'
+        outside.write_text('secret', encoding='utf-8')
+        link = Path(tmp) / 'workspace' / 'link.txt'
+        link.symlink_to(outside)
+        try:
+            confined_path(Path(tmp) / 'workspace', 'link.txt')
+            raise AssertionError('symlink escape not blocked')
+        except ValueError:
+            check('confined_path blocks symlink escape', True)
+
+        # --- Test 15: approval gate -------------------------------------------
+        gate = ApprovalGate()
+        aid = gate.request('write_workspace_text', {'path': 'out.txt'})
+        check('approval starts pending', not gate.may_execute(aid))
+        gate.decide(aid, True)
+        check('approval decides once', gate.may_execute(aid))
+        try:
+            gate.decide(aid, False)
+            raise AssertionError('double decision allowed')
+        except ValueError:
+            check('approval cannot be decided twice', True)
+        server, url = start_stub([
+            choice(tool_msg('write_workspace_text', {'path': 'declined.txt', 'content': 'no'})),
+            choice(final_msg('declined ok')),
+        ])
+        try:
+            import local_agent.agent as agent_mod
+            orig_ask = agent_mod._ask_confirm
+            agent_mod._ask_confirm = lambda prompt: 'n'
+            cfg = make_cfg(tmp, url, extra=True)
+            cfg['confirm_extra_tools'] = True
+            _, answer = run('写文件 declined.txt', cfg)
+            check('declined extra tool is not executed',
+                  not (Path(tmp) / 'workspace' / 'declined.txt').exists() and 'declined ok' in answer, answer)
+            audit = (Path(tmp) / 'logs' / 'audit.jsonl').read_text(encoding='utf-8')
+            check('declined tool call is audited', '"status": "declined"' in audit)
+        finally:
+            agent_mod._ask_confirm = orig_ask
+            server.shutdown()
 
     print(f'\nAll {len(PASS)} checks passed.')
 
