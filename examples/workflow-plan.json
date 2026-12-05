@@ -1,0 +1,1 @@
+{"items":[{"checks":["提到了 README.md","列出了工作区文件"],"id":"A","task":"列出工作区里的文件，并用一句话介绍 README.md 的内容"},{"checks":["提到了 workspace-guide","每个技能有一句话介绍"],"id":"B","task":"列出已安装的技能，每个用一句话介绍"},{"checks":["总结了记忆文件的内容"],"id":"C","task":"读 workspace/MEMORY.md，总结里面的要点"}],"name":"workspace-check"}
