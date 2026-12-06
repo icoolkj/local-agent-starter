@@ -4,7 +4,7 @@
 
 改编自 Manus 技能库里的 `local-agent-starter`，按这台 Mac 的实际情况改过：模型选项、扩展工具、工作流、定时、记忆、沙箱加固、测试和文档。**不含模型权重**，也不在 Mac 本地部署任何大模型。
 
-**版本：v0.2.1**（2026-12-05）——v0.2.0 三层已补齐；v0.2.1 采纳参考包 `agent-three-layers-reference.zip` 里的依赖派发、任务状态机、人工确认门。
+**版本：v0.2.2**（2026-12-06）——v0.2.1 采纳参考包 `agent-three-layers-reference.zip` 里的依赖派发、任务状态机、人工确认门；v0.2.2 补一个真实的多依赖示例（`examples/e01-video-workflow-plan.json`，6 项、含扇入依赖），并把 `workspace/` 下的运行时数据移出版本库。
 
 ## 组件
 

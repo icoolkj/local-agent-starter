@@ -21,7 +21,9 @@ dist/
 data/*.sqlite3*
 logs/*.jsonl
 logs/*.log
-workspace/runs/
+
+# 工作区运行时数据（只保留 workspace/README.md 与 MEMORY.md 两个说明文件）
+workspace/*/
 
 # 本地技能包（如需分发请改用 Release 附件）
 local-agent-skills-bundle.zip
